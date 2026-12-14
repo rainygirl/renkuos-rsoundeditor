@@ -1,2 +1,4 @@
 # cross-built binaries (pkgman-repo/scripts/cross-arm64.sh)
 dist/
+AGENTS.md
+AGENTS.ko.md
