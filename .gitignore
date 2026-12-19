@@ -2,3 +2,4 @@
 dist/
 AGENTS.md
 AGENTS.ko.md
+tools/local.env

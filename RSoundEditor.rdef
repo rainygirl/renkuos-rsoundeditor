@@ -7,12 +7,18 @@ resource app_flags B_SINGLE_LAUNCH;
 
 resource app_version {
 	major  = 1,
-	middle = 0,
+	middle = 1,
 	minor  = 0,
 	variety = B_APPV_FINAL,
 	internal = 0,
 	short_info = "R Sound Editor",
 	long_info  = "Record with a live waveform, then play back and edit."
+};
+
+/* WAV files can be opened, so offer the app in Tracker's "Open with". */
+resource file_types message {
+	"types" = "audio/x-wav",
+	"types" = "audio/wav"
 };
 
 /* R Sound Editor */

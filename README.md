@@ -10,7 +10,7 @@ A recorder and small waveform editor for Haiku OS.
 
 Haiku OS's stock SoundRecorder renders its scope from a finished `BMediaTrack`, so the waveform only appears once you stop recording — you cannot see whether the microphone is picking anything up while a take is running. Here the trace scrolls live; once stopped, the same view shows the whole take and can be dragged to select a region to edit.
 
-The recording is held in memory as float frames, so every edit (cut, gain, speed) is lossless until the WAV is written.
+The recording is held in memory as float frames, so every edit (cut, gain, speed, silence removal) is lossless until the WAV is written, and every edit can be undone.
 
 ## Requirements
 
@@ -39,8 +39,38 @@ This compiles it, puts the binary in `~/config/non-packaged/apps/`, adds it to *
 - Drag on the waveform to select a region; delete it, trim to it, or silence it (`Delete` or `Backspace` deletes the selection)
 - Volume ±3 dB, normalize
 - Speed ×1.25 / ×0.8 — the document itself is resampled, so the change survives export
-- Save as WAV through a file panel
+- Undo and redo for every edit (`Alt+Z`, `Shift+Alt+Z`)
+- Open WAV files — PCM 8/16/24/32-bit and float 32/64-bit, mono or stereo (more channels keep the first two) — from **File → Open WAV...**, by dropping one on the window, or with Tracker's *Open with*
+- Save as WAV (16-bit PCM) through a file panel
 - English and Korean UI, switchable at runtime from the **Language** menu; starts in the system language
+
+## Silence
+
+![Four pauses detected and marked in red](docs/silence.png)
+
+**Silence → Detect silence...** finds every stretch that stays below a threshold for at least a minimum length, and marks it on the waveform in red; the status line counts them. The small dialog asks for three values:
+
+| Setting | Default | |
+|---|---|---|
+| Threshold | −45 dBFS | a frame is silent when no channel's sample reaches it |
+| Minimum length | 0.5 s | shorter pauses, such as those inside a sentence, are left alone |
+| Shorten to | 0.3 s | the length *Shorten silences* leaves |
+
+Three actions then work on the whole recording, each as a single undo step:
+
+- **Trim leading and trailing silence** — only the silence before the first sound and after the last
+- **Remove all silences**
+- **Shorten silences to 0.30 s** — keeps half the length on each side of every pause, so the sound around it keeps its own decay and attack
+
+The actions detect again with the current settings, so they never act on stale marks, and they refuse to remove a recording that is silent from end to end. The marks follow every edit; **Clear silence marks** hides them. This is separate from **Edit → Silence selection**, which still mutes a dragged region in place.
+
+## Tests
+
+The sample-level parts — the buffer, undo history, silence detection and the WAV reader — need no Haiku kits, and their unit tests run on any machine with a C++11 compiler:
+
+```sh
+tests/run.sh
+```
 
 ## License
 
