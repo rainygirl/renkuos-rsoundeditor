@@ -1,9 +1,10 @@
 #!/bin/sh
 # make-hpkg.sh - turn dist/<arch>/RSoundEditor into an installable package.
 #
-#   tools/make-hpkg.sh arm64|x86_gcc2 [version-revision]
+#   tools/make-hpkg.sh arm64|x86_64|x86_gcc2 [version-revision]
 #
 #   arm64      rsoundeditor-<version>-arm64.hpkg
+#   x86_64     rsoundeditor-<version>-x86_64.hpkg
 #   x86_gcc2   rsoundeditor_x86-<version>-x86_gcc2.hpkg: built for the
 #              hybrid's secondary architecture (gcc 13, haiku_x86)
 #
@@ -34,7 +35,7 @@ esac
 plain=${version%-*}
 
 case $arch in
-	arm64)
+	arm64|x86_64)
 		name=rsoundeditor
 		provides="rsoundeditor = $plain"
 		requires="haiku"
@@ -49,7 +50,7 @@ case $arch in
 	rsoundeditor
 }"
 		;;
-	*) die "usage: $0 arm64|x86_gcc2 [version-revision]" ;;
+	*) die "usage: $0 arm64|x86_64|x86_gcc2 [version-revision]" ;;
 esac
 
 if [ "$(uname -s)" = Haiku ]; then
@@ -81,7 +82,7 @@ name		$name
 version		$version
 architecture	$arch
 summary		"Record with a live waveform, then play back and edit"
-description	"R Sound Editor records audio while drawing the waveform as it arrives, and gives you a small lossless in-memory editor afterwards: cut, gain, speed, normalise, silence detection and removal with undo, WAV import and export."
+description	"R Sound Editor records audio while drawing the waveform as it arrives, and gives you a small lossless in-memory editor afterwards: cut, gain, fade in and out, normalize to a set peak level, speed, silence detection and removal with undo, WAV import and export."
 packager	"${PACKAGER:-RENKU <renku@localhost>}"
 vendor		"${VENDOR:-RENKU}"
 copyrights {
@@ -131,7 +132,7 @@ new="$2/a"; while [ ${#new} -lt ${#old} ]; do new="${new}a"; done
 OLD=$old NEW=$new perl -0777 -pi -e 's/\Q$ENV{OLD}\E\0/$ENV{NEW}\0/' "$2/lib/libroot_build.so"
 grep -q "$new" "$2/lib/libroot_build.so" && mkdir "$new"
 EOS
-	# zstd, as the published rsoundeditor packages of both arches are.
+	# zstd, as the published rsoundeditor packages are.
 	docker exec "$ARM64_CONTAINER" sh -c "
 		set -e
 		export LD_LIBRARY_PATH='$remote/lib'

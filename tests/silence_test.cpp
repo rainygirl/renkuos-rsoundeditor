@@ -1,6 +1,7 @@
 /*
  * Unit tests for silence detection, the silence edits, undo/redo and the WAV
- * reader, on synthetic audio. Build and run with tests/run.sh; needs only a
+ * reader, on synthetic audio; the fade and normalize tests in edit_test.h
+ * are built into the same program. Build and run with tests/run.sh; needs only a
  * C++11 compiler (no Haiku kits).
  *
  * The "tone" used here is a sine at a quarter of the sample rate with a 45
@@ -845,6 +846,9 @@ test_ranges()
 }
 
 
+#include "edit_test.h"
+
+
 int
 main()
 {
@@ -859,6 +863,7 @@ main()
 	test_actions_stereo();
 	test_nothing_and_everything();
 	test_history();
+	test_edits();
 
 	if (sFailures > 0) {
 		fprintf(stderr, "%d of %d checks FAILED\n", sFailures, sChecks);

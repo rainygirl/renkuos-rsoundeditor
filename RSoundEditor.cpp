@@ -8,10 +8,11 @@
  * and can be dragged to select a region to edit.
  *
  * The recording is held in memory as float frames, which keeps the edits
- * (cut, gain, speed, silence removal) straightforward and lossless until the
- * file is written. The buffer, the undo history, silence detection and WAV
- * reading live in AudioCore.h and WavFile.h, which need no Haiku kits so the
- * unit tests in tests/ can build them anywhere.
+ * (cut, gain, fades, normalize, speed, silence removal) straightforward and
+ * lossless until the file is written. The buffer, the undo history, silence
+ * detection, the fades, normalize and WAV reading live in AudioCore.h and
+ * WavFile.h, which need no Haiku kits so the unit tests in tests/ can build
+ * them anywhere.
  *
  * Distributed under the terms of the MIT License.
  */
@@ -84,6 +85,10 @@ static const uint32 kMsgSilenceRemove		= 'srem';
 static const uint32 kMsgSilenceShorten		= 'ssht';
 static const uint32 kMsgSilenceClear		= 'sclr';
 static const uint32 kMsgDialogOK			= 'dlok';
+static const uint32 kMsgNormalizeDialog		= 'ndlg';
+static const uint32 kMsgFadeIn				= 'efin';
+static const uint32 kMsgFadeOut				= 'efot';
+static const uint32 kMsgFadeShape			= 'efsh';
 
 enum channel_mode {
 	kChannelAuto = 0,
@@ -124,6 +129,10 @@ enum string_id {
 	kStrSilenceTitle, kStrThreshold, kStrMinLength, kStrShortenTo,
 	kStrSilenceHelp, kStrDetect, kStrCancel,
 	kStrMarksFmt, kStrNoSilence, kStrAllSilent, kStrRemovedFmt,
+	kStrFadeIn, kStrFadeOut, kStrFadeShape, kStrFadeLinear, kStrFadeSmooth,
+	kStrFadedInFmt, kStrFadedOutFmt,
+	kStrNormalizeTitle, kStrNormalizeLevel, kStrNormalizeHelp,
+	kStrNormalizedFmt, kStrAlreadyAtFmt, kStrNothingToNormalize,
 	kStringCount
 };
 
@@ -132,7 +141,7 @@ static const char* const kStringsEn[] = {
 	"Edit", "Undo", "Redo",
 	"Select all", "Select none", "Delete selection",
 	"Trim to selection", "Silence selection",
-	"Volume", "Louder (+3 dB)", "Quieter (-3 dB)", "Normalize",
+	"Volume", "Louder (+3 dB)", "Quieter (-3 dB)", "Normalize...",
 	"Speed", "Faster (x1.25)", "Slower (x0.8)",
 	"Language", "English", "Korean",
 	"Channels:", "Auto", "Mono", "Stereo",
@@ -163,7 +172,15 @@ static const char* const kStringsEn[] = {
 	"%.2f s  %s  |  %" B_PRId32 " silences marked, %.2f s in all",
 	"No silence found with these settings",
 	"Everything is silent with these settings; nothing was removed",
-	"Removed %.2f s of silence (Undo puts it back)"
+	"Removed %.2f s of silence (Undo puts it back)",
+	"Fade in", "Fade out", "Fade shape", "Linear", "Smooth (S-curve)",
+	"Faded in over %.2f s", "Faded out over %.2f s",
+	"Normalize", "Peak level (dBFS):",
+	"Scales the selection, or the whole sound, so that its loudest sample "
+		"reaches this level. All channels get the same gain.",
+	"Normalized: peak %.1f dBFS -> %.1f dBFS (%+.1f dB)",
+	"The peak is already at %.1f dBFS",
+	"Nothing to normalize: it is silent"
 };
 
 static const char* const kStringsKo[] = {
@@ -171,7 +188,7 @@ static const char* const kStringsKo[] = {
 	"편집", "실행 취소", "다시 실행",
 	"모두 선택", "선택 해제", "선택 구간 삭제",
 	"선택 구간만 남기기", "선택 구간 무음화",
-	"음량", "키우기 (+3 dB)", "줄이기 (-3 dB)", "정규화",
+	"음량", "키우기 (+3 dB)", "줄이기 (-3 dB)", "정규화...",
 	"속도", "빠르게 (x1.25)", "느리게 (x0.8)",
 	"언어", "English", "한국어",
 	"채널:", "자동", "모노", "스테레오",
@@ -201,7 +218,15 @@ static const char* const kStringsKo[] = {
 	"%.2f초  %s  |  무음 %" B_PRId32 "곳 표시, 모두 %.2f초",
 	"이 설정으로는 무음을 찾지 못했습니다",
 	"이 설정으로는 전체가 무음이라 아무것도 지우지 않았습니다",
-	"무음 %.2f초를 지웠습니다 (실행 취소로 되돌릴 수 있습니다)"
+	"무음 %.2f초를 지웠습니다 (실행 취소로 되돌릴 수 있습니다)",
+	"페이드 인", "페이드 아웃", "페이드 곡선", "직선", "부드럽게 (S자 곡선)",
+	"%.2f초 동안 페이드 인했습니다", "%.2f초 동안 페이드 아웃했습니다",
+	"정규화", "피크 레벨 (dBFS):",
+	"선택 구간(없으면 전체)의 가장 큰 샘플이 이 레벨에 닿도록 음량을 "
+		"맞춥니다. 모든 채널에 같은 배율을 씁니다.",
+	"정규화: 피크 %.1f dBFS -> %.1f dBFS (%+.1f dB)",
+	"피크가 이미 %.1f dBFS입니다",
+	"정규화할 소리가 없습니다: 무음입니다"
 };
 
 // A missing entry would shift every string after it into the wrong place.
@@ -690,6 +715,102 @@ WaveView::Draw(BRect)
 }
 
 
+// A number from a message, whatever type it came as: the dialogs send
+// doubles, a script (hey) may send an integer, a float or the number as
+// text. False, leaving *value alone, when the field is missing or is not a
+// number. (BMessage::Find*() zero their output when they fail, so they
+// cannot be tried one after another on the value to keep.)
+static bool
+find_number(const BMessage* message, const char* name, double* value)
+{
+	type_code type;
+	if (message->GetInfo(name, &type) != B_OK)
+		return false;
+	switch (type) {
+		case B_DOUBLE_TYPE:
+		{
+			double v;
+			if (message->FindDouble(name, &v) != B_OK)
+				return false;
+			*value = v;
+			return true;
+		}
+		case B_FLOAT_TYPE:
+		{
+			float v;
+			if (message->FindFloat(name, &v) != B_OK)
+				return false;
+			*value = v;
+			return true;
+		}
+		case B_INT64_TYPE:
+		{
+			int64 v;
+			if (message->FindInt64(name, &v) != B_OK)
+				return false;
+			*value = (double)v;
+			return true;
+		}
+		case B_INT32_TYPE:
+		{
+			int32 v;
+			if (message->FindInt32(name, &v) != B_OK)
+				return false;
+			*value = v;
+			return true;
+		}
+		case B_INT16_TYPE:
+		{
+			int16 v;
+			if (message->FindInt16(name, &v) != B_OK)
+				return false;
+			*value = v;
+			return true;
+		}
+		case B_INT8_TYPE:
+		{
+			int8 v;
+			if (message->FindInt8(name, &v) != B_OK)
+				return false;
+			*value = v;
+			return true;
+		}
+		case B_STRING_TYPE:
+		{
+			const char* text;
+			if (message->FindString(name, &text) != B_OK)
+				return false;
+			char* end = NULL;
+			double v = strtod(text, &end);
+			if (end == text || isnan(v))
+				return false;
+			*value = v;
+			return true;
+		}
+	}
+	return false;
+}
+
+
+// Reads a number from a dialog's text field, kept within [low, high] rather
+// than refused. False for text that is not a number.
+static bool
+read_value(BTextControl* control, double low, double high, double* value)
+{
+	const char* text = control->Text();
+	char* end = NULL;
+	double v = strtod(text, &end);
+	if (end == text || isnan(v))
+		return false;
+	while (*end == ' ')
+		end++;
+	if (*end != '\0')
+		return false;
+	*value = v < low ? low : (v > high ? high : v);
+	return true;
+}
+
+
 // The silence settings, asked for in a small modal window. Detect sends the
 // three values back to the editor window as kMsgSilenceDetect; the editor
 // keeps them for the Silence menu's actions until they are changed again.
@@ -753,11 +874,11 @@ public:
 		// of zero would mark every zero crossing.
 		SilenceParams params;
 		BTextControl* bad = NULL;
-		if (!_Read(fThreshold, -120.0, -1.0, &params.thresholdDb))
+		if (!read_value(fThreshold, -120.0, -1.0, &params.thresholdDb))
 			bad = fThreshold;
-		else if (!_Read(fMinLength, 0.01, 600.0, &params.minSeconds))
+		else if (!read_value(fMinLength, 0.01, 600.0, &params.minSeconds))
 			bad = fMinLength;
-		else if (!_Read(fShorten, 0.0, 600.0, &params.shortenSeconds))
+		else if (!read_value(fShorten, 0.0, 600.0, &params.shortenSeconds))
 			bad = fShorten;
 		if (bad != NULL) {
 			beep();
@@ -775,26 +896,82 @@ public:
 	}
 
 private:
-	static bool _Read(BTextControl* control, double low, double high,
-		double* value)
-	{
-		const char* text = control->Text();
-		char* end = NULL;
-		double v = strtod(text, &end);
-		if (end == text || isnan(v))
-			return false;
-		while (*end == ' ')
-			end++;
-		if (*end != '\0')
-			return false;
-		*value = v < low ? low : (v > high ? high : v);
-		return true;
-	}
-
 	BWindow*		fOwner;
 	BTextControl*	fThreshold;
 	BTextControl*	fMinLength;
 	BTextControl*	fShorten;
+};
+
+
+// The normalize level, asked for the same way. Normalize sends it back to
+// the editor window as kMsgNormalize with a "level" (dBFS); the editor
+// applies it and keeps it as the next default.
+class NormalizeWindow : public BWindow {
+public:
+	NormalizeWindow(BWindow* owner, double levelDb)
+		:
+		BWindow(BRect(0, 0, 320, 120), T(kStrNormalizeTitle),
+			B_MODAL_WINDOW_LOOK, B_MODAL_SUBSET_WINDOW_FEEL,
+			B_NOT_RESIZABLE | B_NOT_ZOOMABLE | B_NOT_MINIMIZABLE
+				| B_ASYNCHRONOUS_CONTROLS | B_AUTO_UPDATE_SIZE_LIMITS
+				| B_CLOSE_ON_ESCAPE),
+		fOwner(owner)
+	{
+		AddToSubset(owner);
+
+		char text[32];
+		snprintf(text, sizeof(text), "%.1f", levelDb);
+		fLevel = new BTextControl("level", T(kStrNormalizeLevel), text, NULL);
+
+		BStringView* help = new BStringView("help", T(kStrNormalizeHelp));
+		BButton* cancel = new BButton("cancel", T(kStrCancel),
+			new BMessage(B_QUIT_REQUESTED));
+		BButton* apply = new BButton("normalize", T(kStrNormalizeTitle),
+			new BMessage(kMsgDialogOK));
+
+		BLayoutBuilder::Group<>(this, B_VERTICAL)
+			.SetInsets(B_USE_WINDOW_SPACING)
+			.Add(help)
+			.AddGrid()
+				.AddTextControl(fLevel, 0, 0)
+			.End()
+			.AddGroup(B_HORIZONTAL)
+				.AddGlue()
+				.Add(cancel)
+				.Add(apply)
+			.End();
+
+		SetDefaultButton(apply);
+		fLevel->MakeFocus(true);
+		fLevel->TextView()->SelectAll();
+		ResizeToPreferred();
+		CenterIn(owner->Frame());
+	}
+
+	virtual void MessageReceived(BMessage* message)
+	{
+		if (message->what != kMsgDialogOK) {
+			BWindow::MessageReceived(message);
+			return;
+		}
+
+		double level;
+		if (!read_value(fLevel, kMinNormalizeDb, kMaxNormalizeDb, &level)) {
+			beep();
+			fLevel->MakeFocus(true);
+			fLevel->TextView()->SelectAll();
+			return;
+		}
+
+		BMessage normalize(kMsgNormalize);
+		normalize.AddDouble("level", level);
+		fOwner->PostMessage(&normalize);
+		Quit();
+	}
+
+private:
+	BWindow*		fOwner;
+	BTextControl*	fLevel;
 };
 
 
@@ -836,6 +1013,10 @@ private:
 			void				_DocChanged();
 			void				_UndoRedo(bool redo);
 			void				_SilenceAction(silence_action action);
+			void				_Fade(bool fadeIn);
+			void				_Normalize(double levelDb);
+			void				_SetModified(bool modified);
+			void				_UpdateTitle();
 			void				_DetectSilences();
 			void				_UpdateShortenLabel();
 			void				_ShowNotice(const char* text);
@@ -868,6 +1049,11 @@ private:
 			BMenuItem*			fLouderItem;
 			BMenuItem*			fQuieterItem;
 			BMenuItem*			fNormalizeItem;
+			BMenuItem*			fFadeInItem;
+			BMenuItem*			fFadeOutItem;
+			BMenu*				fFadeShapeMenu;
+			BMenuItem*			fFadeLinearItem;
+			BMenuItem*			fFadeSmoothItem;
 			BMenuItem*			fFasterItem;
 			BMenuItem*			fSlowerItem;
 			BMenuItem*			fEnglishItem;
@@ -884,6 +1070,13 @@ private:
 			// Whether marks are on: they are recomputed after every edit, so
 			// they never describe a document that has since changed.
 			bool				fShowSilences;
+			fade_shape			fFadeShape;
+			// The level the normalize dialog last applied, its next default.
+			double				fNormalizeDb;
+			// The window title shows the file's name and, once the document
+			// differs from what was opened or last saved, a trailing " *".
+			BString				fDocName;
+			bool				fModified;
 			// A result line that takes over the status bar for a few seconds.
 			BString				fNotice;
 			bigtime_t			fNoticeUntil;
@@ -978,6 +1171,9 @@ RecorderWindow::RecorderWindow()
 	fSavePanel(NULL),
 	fOpenPanel(NULL),
 	fShowSilences(false),
+	fFadeShape(kFadeLinear),
+	fNormalizeDb(kDefaultNormalizeDb),
+	fModified(false),
 	fNoticeUntil(0),
 	fRelabel(false),
 	fRate(48000),
@@ -1035,8 +1231,28 @@ RecorderWindow::RecorderWindow()
 		= new BMenuItem(T(kStrLouder), new BMessage(kMsgLouder), '+'));
 	fVolumeMenu->AddItem(fQuieterItem
 		= new BMenuItem(T(kStrQuieter), new BMessage(kMsgQuieter), '-'));
-	fVolumeMenu->AddItem(fNormalizeItem
-		= new BMenuItem(T(kStrNormalize), new BMessage(kMsgNormalize), 'N'));
+	fVolumeMenu->AddItem(fNormalizeItem = new BMenuItem(T(kStrNormalize),
+		new BMessage(kMsgNormalizeDialog), 'N'));
+	fVolumeMenu->AddSeparatorItem();
+	// On the selection, or the whole sound when nothing is selected, as the
+	// other volume edits. Alt+F / Shift+Alt+F, as Undo / Redo pair up.
+	fVolumeMenu->AddItem(fFadeInItem
+		= new BMenuItem(T(kStrFadeIn), new BMessage(kMsgFadeIn), 'F'));
+	fVolumeMenu->AddItem(fFadeOutItem
+		= new BMenuItem(T(kStrFadeOut), new BMessage(kMsgFadeOut), 'F',
+			B_SHIFT_KEY));
+	fFadeShapeMenu = new BMenu(T(kStrFadeShape));
+	fFadeShapeMenu->SetRadioMode(true);
+	BMessage* linearMessage = new BMessage(kMsgFadeShape);
+	linearMessage->AddInt32("shape", kFadeLinear);
+	fFadeShapeMenu->AddItem(fFadeLinearItem
+		= new BMenuItem(T(kStrFadeLinear), linearMessage));
+	BMessage* smoothMessage = new BMessage(kMsgFadeShape);
+	smoothMessage->AddInt32("shape", kFadeSmooth);
+	fFadeShapeMenu->AddItem(fFadeSmoothItem
+		= new BMenuItem(T(kStrFadeSmooth), smoothMessage));
+	fFadeLinearItem->SetMarked(true);
+	fVolumeMenu->AddItem(fFadeShapeMenu);
 	menuBar->AddItem(fVolumeMenu);
 
 	fSpeedMenu = new BMenu(T(kStrSpeed));
@@ -1378,7 +1594,10 @@ RecorderWindow::_StartRecording()
 	fHistory.Clear();
 	fShowSilences = false;
 	fWave->SetSilences(std::vector<FrameRange>());
-	SetTitle("R Sound Editor");
+	// A new take is unsaved until it is saved.
+	fDocName = "";
+	fModified = true;
+	_UpdateTitle();
 
 	// Set before Start(): the capture callback can deliver its first buffer
 	// (and _DecideLayout() can free and reallocate the document) the instant
@@ -1766,19 +1985,37 @@ RecorderWindow::MessageReceived(BMessage* message)
 			break;
 		}
 
-		case kMsgNormalize:
+		case kMsgNormalizeDialog:
 		{
 			if (!_CanEdit())
 				break;
-			int64 from, to;
-			_SelectionRange(&from, &to);
-			BAutolock lock(fDoc.Locker());
-			float peak = fDoc.PeakIn(from, to);
-			// Leave a little headroom rather than pinning to full scale.
-			if (peak > 0.0001f) {
-				_BeginEdit();
-				fDoc.Scale(from, to, 0.95f / peak);
-				_DocChanged();
+			NormalizeWindow* dialog = new NormalizeWindow(this, fNormalizeDb);
+			dialog->Show();
+			break;
+		}
+
+		// From the dialog, with "level"; without one (a script) at the last
+		// level used.
+		case kMsgNormalize:
+		{
+			double level = fNormalizeDb;
+			find_number(message, "level", &level);
+			_Normalize(level);
+			break;
+		}
+
+		case kMsgFadeIn:
+		case kMsgFadeOut:
+			_Fade(message->what == kMsgFadeIn);
+			break;
+
+		case kMsgFadeShape:
+		{
+			double shape;
+			if (find_number(message, "shape", &shape)) {
+				fFadeShape = shape == kFadeSmooth ? kFadeSmooth : kFadeLinear;
+				(fFadeShape == kFadeSmooth ? fFadeSmoothItem
+					: fFadeLinearItem)->SetMarked(true);
 			}
 			break;
 		}
@@ -1950,9 +2187,12 @@ RecorderWindow::_Save(const entry_ref& directory, const char* name)
 
 	status_t status = fDoc.WriteWav(path.Path());
 	BString text;
-	if (status == B_OK)
+	if (status == B_OK) {
 		text << T(kStrSaved) << path.Path();
-	else
+		fDocName = name;
+		fModified = false;
+		_UpdateTitle();
+	} else
 		text << T(kStrCannotSave) << strerror(status);
 
 	BAlert* alert = new BAlert("R Sound Editor", text.String(), "OK");
@@ -1981,6 +2221,11 @@ RecorderWindow::_ApplyLanguage(bool korean)
 	fLouderItem->SetLabel(T(kStrLouder));
 	fQuieterItem->SetLabel(T(kStrQuieter));
 	fNormalizeItem->SetLabel(T(kStrNormalize));
+	fFadeInItem->SetLabel(T(kStrFadeIn));
+	fFadeOutItem->SetLabel(T(kStrFadeOut));
+	fFadeShapeMenu->Superitem()->SetLabel(T(kStrFadeShape));
+	fFadeLinearItem->SetLabel(T(kStrFadeLinear));
+	fFadeSmoothItem->SetLabel(T(kStrFadeSmooth));
 
 	fOpenItem->SetLabel(T(kStrOpen));
 	fUndoItem->SetLabel(T(kStrUndo));
@@ -2038,6 +2283,7 @@ RecorderWindow::_BeginEdit()
 {
 	BAutolock lock(fDoc.Locker());
 	fHistory.Push(fDoc.Buffer());
+	_SetModified(true);
 }
 
 
@@ -2071,6 +2317,7 @@ RecorderWindow::_UndoRedo(bool redo)
 		beep();
 		return;
 	}
+	_SetModified(true);
 	fWave->SelectNone();
 	_DocChanged();
 }
@@ -2096,6 +2343,7 @@ RecorderWindow::_SilenceAction(silence_action action)
 	}
 
 	if (result == kSilenceApplied) {
+		_SetModified(true);
 		fWave->SelectNone();
 		_DocChanged();
 		char text[160];
@@ -2106,6 +2354,100 @@ RecorderWindow::_SilenceAction(silence_action action)
 		_ShowNotice(T(result == kSilenceAllSilent
 			? kStrAllSilent : kStrNoSilence));
 	}
+}
+
+
+// Fades the selection, or the whole sound, in the chosen shape, as one undo
+// step. The selection stays, so the fade can be heard at once.
+void
+RecorderWindow::_Fade(bool fadeIn)
+{
+	if (!_CanEdit())
+		return;
+	int64 from, to;
+	_SelectionRange(&from, &to);
+	bool applied;
+	{
+		BAutolock lock(fDoc.Locker());
+		applied = apply_fade(fDoc.Buffer(), &fHistory, from, to, fadeIn,
+			fFadeShape);
+	}
+	if (!applied) {
+		beep();
+		return;
+	}
+	_SetModified(true);
+	_DocChanged();
+	char text[160];
+	snprintf(text, sizeof(text), T(fadeIn ? kStrFadedInFmt : kStrFadedOutFmt),
+		(double)(to - from) / fDoc.Rate());
+	_ShowNotice(text);
+}
+
+
+// Scales the selection, or the whole sound, so its peak reaches levelDb,
+// every channel by the same gain, as one undo step.
+void
+RecorderWindow::_Normalize(double levelDb)
+{
+	if (!_CanEdit())
+		return;
+	if (levelDb < kMinNormalizeDb)
+		levelDb = kMinNormalizeDb;
+	if (levelDb > kMaxNormalizeDb)
+		levelDb = kMaxNormalizeDb;
+	fNormalizeDb = levelDb;
+
+	int64 from, to;
+	_SelectionRange(&from, &to);
+	float peak = 0;
+	double gain = 1.0;
+	normalize_result result;
+	{
+		BAutolock lock(fDoc.Locker());
+		result = apply_normalize(fDoc.Buffer(), &fHistory, from, to, levelDb,
+			&peak, &gain);
+	}
+
+	char text[160];
+	switch (result) {
+		case kNormalizeApplied:
+			_SetModified(true);
+			_DocChanged();
+			snprintf(text, sizeof(text), T(kStrNormalizedFmt),
+				20 * log10(peak), levelDb, 20 * log10(gain));
+			break;
+		case kNormalizeUnchanged:
+			snprintf(text, sizeof(text), T(kStrAlreadyAtFmt), levelDb);
+			break;
+		case kNormalizeSilent:
+		default:
+			snprintf(text, sizeof(text), "%s", T(kStrNothingToNormalize));
+			break;
+	}
+	_ShowNotice(text);
+}
+
+
+void
+RecorderWindow::_SetModified(bool modified)
+{
+	if (modified == fModified)
+		return;
+	fModified = modified;
+	_UpdateTitle();
+}
+
+
+void
+RecorderWindow::_UpdateTitle()
+{
+	BString title("R Sound Editor");
+	if (fDocName.Length() > 0)
+		title << ": " << fDocName;
+	if (fModified)
+		title << " *";
+	SetTitle(title.String());
 }
 
 
@@ -2164,6 +2506,11 @@ RecorderWindow::MenusBeginning()
 	fTrimItem->SetEnabled(selection);
 	fSilenceItem->SetEnabled(selection);
 	fDetectItem->SetEnabled(canEdit);
+	fLouderItem->SetEnabled(canEdit);
+	fQuieterItem->SetEnabled(canEdit);
+	fNormalizeItem->SetEnabled(canEdit);
+	fFadeInItem->SetEnabled(canEdit);
+	fFadeOutItem->SetEnabled(canEdit);
 	fTrimSilenceItem->SetEnabled(canEdit);
 	fRemoveSilenceItem->SetEnabled(canEdit);
 	fShortenSilenceItem->SetEnabled(canEdit);
@@ -2237,9 +2584,9 @@ RecorderWindow::Open(const entry_ref& ref)
 
 	fHistory.Clear();
 	fWave->SelectNone();
-	BString title("R Sound Editor: ");
-	title << ref.name;
-	SetTitle(title.String());
+	fDocName = ref.name;
+	fModified = false;
+	_UpdateTitle();
 	_DocChanged();
 	_UpdateTransport();
 }

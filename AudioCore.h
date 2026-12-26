@@ -1,6 +1,7 @@
 /*
  * The parts of R Sound Editor that only move samples around: the document
- * buffer, its undo history, silence detection and the edits built on it.
+ * buffer, its undo history, silence detection and the edits built on it,
+ * fades and normalize.
  *
  * Nothing in here touches the Haiku kits, so the unit tests in tests/ build
  * it on any host with a C++11 compiler. The application wraps AudioBuffer in
@@ -57,6 +58,45 @@ static inline float
 db_to_linear(double db)
 {
 	return (float)pow(10.0, db / 20.0);
+}
+
+
+// Normalize: the peak level it scales to, and the range the dialog accepts.
+// -1 dBFS rather than 0 leaves room for the inter-sample peaks a converter
+// or a lossy encoder adds later.
+static const double kDefaultNormalizeDb = -1.0;
+static const double kMinNormalizeDb = -60.0;
+static const double kMaxNormalizeDb = 0.0;
+// A peak under this (-100 dBFS) counts as silence: scaling it up would only
+// turn rounding noise into a full-scale signal.
+static const float kNormalizeSilentPeak = 1e-5f;
+
+
+// The shape of a fade. Both start at exactly 0 and end at exactly 1.
+enum fade_shape {
+	kFadeLinear = 0,	// a straight ramp
+	kFadeSmooth			// a raised cosine (S-curve): gentle at both ends
+};
+
+
+// Gain of a fade-in at position t of [0, 1]; a fade-out uses 1 - t.
+static inline double
+fade_gain(fade_shape shape, double t)
+{
+	if (t <= 0)
+		return 0;
+	if (t >= 1)
+		return 1;
+	if (shape == kFadeSmooth)
+		return 0.5 - 0.5 * cos(M_PI * t);
+	return t;
+}
+
+
+static inline float
+clamp_full_scale(float v)
+{
+	return v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v);
 }
 
 
@@ -354,10 +394,33 @@ public:
 			from = 0;
 		if (to > fFrames)
 			to = fFrames;
-		for (int64_t i = from * fChannels; i < to * fChannels; i++) {
-			float v = fData[i] * factor;
-			fData[i] = v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v);
+		for (int64_t i = from * fChannels; i < to * fChannels; i++)
+			fData[i] = clamp_full_scale(fData[i] * factor);
+	}
+
+	// Fades [from, to): a fade-in goes from silence on the first frame to
+	// the unchanged signal on the last one, a fade-out the other way round.
+	// Every channel of a frame gets the same gain. Returns false, changing
+	// nothing, for a range of fewer than two frames.
+	bool Fade(int64_t from, int64_t to, bool fadeIn, fade_shape shape)
+	{
+		if (fData == NULL)
+			return false;
+		if (from < 0)
+			from = 0;
+		if (to > fFrames)
+			to = fFrames;
+		int64_t length = to - from;
+		if (length < 2)
+			return false;
+		for (int64_t i = 0; i < length; i++) {
+			double t = (double)i / (length - 1);
+			float gain = (float)fade_gain(shape, fadeIn ? t : 1.0 - t);
+			float* frame = fData + (from + i) * fChannels;
+			for (int32_t c = 0; c < fChannels; c++)
+				frame[c] = clamp_full_scale(frame[c] * gain);
 		}
+		return true;
 	}
 
 	float PeakIn(int64_t from, int64_t to) const
@@ -582,6 +645,66 @@ apply_silence_action(AudioBuffer& buffer, EditHistory* history,
 	if (removedFrames != NULL)
 		*removedFrames = count;
 	return kSilenceApplied;
+}
+
+
+// Fades [from, to) as one undo step; nothing is recorded when the range is
+// too short to fade (fewer than two frames).
+static inline bool
+apply_fade(AudioBuffer& buffer, EditHistory* history, int64_t from,
+	int64_t to, bool fadeIn, fade_shape shape)
+{
+	if (from < 0)
+		from = 0;
+	if (to > buffer.Frames())
+		to = buffer.Frames();
+	if (to - from < 2)
+		return false;
+	if (history != NULL)
+		history->Push(buffer);
+	return buffer.Fade(from, to, fadeIn, shape);
+}
+
+
+enum normalize_result {
+	kNormalizeApplied = 0,
+	kNormalizeSilent,		// nothing above kNormalizeSilentPeak; not applied
+	kNormalizeUnchanged		// the peak is already at the target
+};
+
+
+// Scales [from, to) so its peak -- the loudest sample of any channel --
+// reaches targetDb (clamped to kMinNormalizeDb..kMaxNormalizeDb), as one
+// undo step. The channels are linked: all get the same gain, so the balance
+// between them stays as it was. The result never exceeds full scale, also
+// for a float file whose samples went past it. *peakBefore and *gain, when
+// given, get the peak found and the gain applied.
+static inline normalize_result
+apply_normalize(AudioBuffer& buffer, EditHistory* history, int64_t from,
+	int64_t to, double targetDb, float* peakBefore = NULL,
+	double* gain = NULL)
+{
+	if (targetDb < kMinNormalizeDb)
+		targetDb = kMinNormalizeDb;
+	if (targetDb > kMaxNormalizeDb)
+		targetDb = kMaxNormalizeDb;
+	float peak = buffer.PeakIn(from, to);
+	if (peakBefore != NULL)
+		*peakBefore = peak;
+	if (gain != NULL)
+		*gain = 1.0;
+	if (peak < kNormalizeSilentPeak)
+		return kNormalizeSilent;
+
+	double factor = pow(10.0, targetDb / 20.0) / peak;
+	if (fabs(factor - 1.0) < 1e-6)
+		return kNormalizeUnchanged;
+	if (history != NULL)
+		history->Push(buffer);
+	buffer.Scale(from, to, (float)factor);
+	if (gain != NULL)
+		*gain = factor;
+	return kNormalizeApplied;
 }
 
 
